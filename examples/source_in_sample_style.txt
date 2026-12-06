@@ -1,0 +1,14 @@
+# Make a NEW character's source image in the SAME art style as the bundled sample (controlled variable):
+# the upstream pipeline and its prompts were tuned on that style, so a first test character drawn in it
+# isolates "does the pipeline work with Grok" from "does it work with a different art style".
+# Run with the shim:  shim/codex exec -C <job> -i style.png -i design.png - < this_file
+Two reference images:
+- style.png (first): ART STYLE reference ONLY. Copy its drawing style exactly: line weight and line color, flat pastel cel shading
+  with only 1-2 soft shade tones, eye rendering and highlights, blush, head-to-body proportions, and the same neutral full-body
+  standing pose (standing straight, facing front, arms down and slightly away from the body, hands open, legs straight, feet visible).
+- design.png (second): CHARACTER DESIGN reference ONLY. Keep this character's hairstyle, hair colors, eye color, outfit,
+  accessories and their positions (list them explicitly here, one by one).
+Draw ONE image: this character redrawn completely in the style.png art style and pose. Gentle closed-mouth smile, eyes open looking
+at the viewer. Face exactly front, symmetrical, not tilted. Hair hangs naturally (no wind). Hands NOT in front of the body or face.
+One character only, whole body from top of head to shoes inside the frame with margin.
+Portrait canvas 1024×1536. Save it as src.png という名前で保存してください.

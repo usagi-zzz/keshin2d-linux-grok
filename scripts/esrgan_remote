@@ -1,0 +1,16 @@
+#!/bin/bash
+# Optional: forward Real-ESRGAN upscaling to another machine's GPU over SSH.
+# A weak iGPU took ~17 min per 1024x1536 image; an RTX 3080 takes ~8 s.
+# Install: rename <work>/k2d/_tools/realesrgan-ncnn-vulkan/realesrgan-ncnn-vulkan to realesrgan-ncnn-vulkan.local
+#          and put this script in its place. On the remote host, unpack the same realesrgan-ncnn-vulkan
+#          release (binary + models/) into ~/k2d_esrgan. Run k2d.sh with ESRGAN_SSH_KEY and ESRGAN_REMOTE=user@host.
+# Falls back to the local binary when the remote is unreachable.
+HERE=$(cd "$(dirname "$0")" && pwd); IN=""; OUT=""; ARGS=()
+while [ $# -gt 0 ]; do case "$1" in -i) IN="$2"; shift 2;; -o) OUT="$2"; shift 2;; -m) shift 2;; *) ARGS+=("$1"); shift;; esac; done
+O="-i /sshk/key -o IdentitiesOnly=yes -o UserKnownHostsFile=/sshk/known_hosts -o StrictHostKeyChecking=yes -o ConnectTimeout=8"
+H=$ESRGAN_REMOTE; R=/tmp/k2d_$$_$RANDOM
+if [ -n "$H" ] && ssh $O $H "mkdir -p $R" && scp -q $O "$IN" $H:$R/in.png && \
+   ssh $O $H "cd ~/k2d_esrgan && ./realesrgan-ncnn-vulkan -i $R/in.png -o $R/out.png -m models ${ARGS[*]}" >/dev/null 2>&1 && \
+   scp -q $O $H:$R/out.png "$OUT"; then ssh $O $H "rm -rf $R"; echo "esrgan: remote ok"; exit 0; fi
+echo "esrgan: remote unavailable, using local binary" >&2
+exec "$HERE/realesrgan-ncnn-vulkan.local" -i "$IN" -o "$OUT" -m "$HERE/models" "${ARGS[@]}"

@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+# Drop-in replacement for the Codex CLI used by Keshin2D partsgen.
+# partsgen calls `codex exec -C <job> -i a.png ... -` with the (Japanese) prompt on stdin;
+# this shim forwards it to Grok CLI image_edit instead.
+# Grok cannot output transparency, so it is asked for a solid #00FF00 background which is keyed to alpha here.
+# Point partsgen at it with CODEX_EXE=/path/to/shim/codex.
+import os, re, subprocess, sys, time, glob
+import numpy as np
+from PIL import Image
+
+def main():
+    a = sys.argv[1:]
+    if a and a[0] in ("--version", "-V"):
+        print("codex-grok-shim 0.3"); return
+    if a and a[0] == "--rekey":                    # codex --rekey <raw.png> <out.png> <W>x<H> : redo only the keying, no new drawing
+        w, h = a[3].lower().split("x"); key(a[1], a[2], (int(w), int(h))); print("shim: rekeyed", a[2]); return
+    job, ins = os.getcwd(), []
+    i = 0
+    while i < len(a):
+        if a[i] == "-C": job = a[i + 1]; i += 2; continue
+        if a[i] == "-i": ins.append(a[i + 1]); i += 2; continue
+        i += 1
+    prompt = sys.stdin.read()
+    m = re.findall(r"([A-Za-z0-9_]+\.png)\s*という名前で保存", prompt)
+    out = m[-1] if m else "out.png"
+    m2 = re.search(r"(\d{3,4})\s*[×x]\s*(?:高さ\s*)?(\d{3,4})", prompt)   # also reads the "幅 1536 × 高さ 1024" form
+    if m2: size = (int(m2.group(1)), int(m2.group(2)))
+    elif ins: size = Image.open(os.path.join(job, ins[0])).size
+    else: size = (1024, 1536)
+    raw = os.path.join(job, "_grok_raw.png")
+    refs = " ".join(os.path.join(job, x) for x in ins)
+    head = (
+        "You are an illustrator. Use the image generation / image_edit tool (NOT code) to draw ONE image.\n"
+        f"Reference images (attach all of them to image_edit, in this order): {refs}\n"
+        "The first reference is the main character art. Follow the Japanese instructions below exactly "
+        "(what to keep, what to remove, what to add, same position/size/style as the reference).\n"
+        "IMPORTANT OVERRIDE: transparency is not available, so the background must be a flat solid pure green #00FF00 "
+        "everywhere outside the subject (no gradient, no shadow, no glow, no green tint on the character, no green objects).\n"
+        f"Output aspect ratio {size[0]}:{size[1]} ({'portrait' if size[1] > size[0] else 'landscape' if size[0] > size[1] else 'square'}).\n"
+        f"Save the generated image exactly as {raw} and print the saved path. Do not create other files.\n"
+        "Ignore any instruction below about saving to a different file name or about reporting in Japanese.\n"
+        "----- instructions -----\n")
+    t0 = time.time()
+    with open(os.path.join(job, "grok_prompt.txt"), "w") as f: f.write(head + prompt)
+    r = subprocess.run(["grok", "-p", head + prompt, "--always-approve"], cwd=job,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
+    sys.stdout.write(r.stdout.decode("utf-8", "replace"))
+    if not os.path.isfile(raw):
+        c = [p for p in glob.glob(os.path.join(job, "*.png")) + glob.glob("/root/.grok/**/*.png", recursive=True)
+             if os.path.getmtime(p) >= t0 and os.path.basename(p) not in ins]
+        if not c:
+            print("shim: no image produced"); sys.exit(1)
+        raw = max(c, key=os.path.getmtime)
+    key(raw, os.path.join(job, out), size)
+    print("shim: saved", os.path.join(job, out))
+
+def key(src, dst, size):
+    im = Image.open(src).convert("RGB")
+    # match the aspect ratio (center crop), then resize to the requested size
+    w, h = im.size; tw, th = size
+    if abs(w / h - tw / th) > 0.01:
+        if w / h > tw / th:
+            nw = int(h * tw / th); im = im.crop(((w - nw) // 2, 0, (w - nw) // 2 + nw, h))
+        else:
+            nh = int(w * th / tw); im = im.crop((0, (h - nh) // 2, w, (h - nh) // 2 + nh))
+    im = im.resize(size, Image.LANCZOS)
+    f = np.asarray(im).astype(np.float32)
+    R, G, B = f[..., 0], f[..., 1], f[..., 2]
+    g = G - np.maximum(R, B)                      # greenness
+    # Grok often paints a dull green (e.g. 66,107,73 or 50,155,55) instead of pure #00FF00.
+    # Measure the background greenness gb from the border band and scale the key range to it (pure green -> 20..110)
+    bw = max(4, min(f.shape[0], f.shape[1]) // 50)
+    band = np.concatenate([g[:bw].ravel(), g[-bw:].ravel(), g[:, :bw].ravel(), g[:, -bw:].ravel()])
+    gb = float(np.median(band))
+    hi = min(110.0, 0.85 * gb) if gb > 25 else 110.0
+    lo = min(20.0, 0.4 * hi)
+    print("shim: key bg green %.0f -> range %.0f..%.0f" % (gb, lo, hi))
+    alpha = 1.0 - np.clip((g - lo) / (hi - lo), 0, 1)
+    # despill: clamp G down to max(R, B)
+    spill = np.clip(G - np.maximum(R, B), 0, None)
+    G2 = G - spill * (1.0 - 0.0)
+    out = np.dstack([R, G2, B, alpha * 255]).clip(0, 255).astype(np.uint8)
+    Image.fromarray(out, "RGBA").save(dst)
+
+if __name__ == "__main__":
+    main()
